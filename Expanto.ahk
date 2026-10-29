@@ -93,6 +93,8 @@ global g_hkUndo          := ""   ; currently registered Undo hotkey string
 global g_hkMarkWord      := ""
 global g_markWordActive  := false  ; true while stepping backward with MarkWord hotkey
 global g_pendingMarkWord := ""     ; marked word waiting for the page to load (WebView2 released / not yet created)
+global g_pendingSelectId := ""     ; phrase id to open once the page has loaded (Edit click on a cold GUI)
+global g_pendingSelectTick := 0
 global g_pendingMarkTick := 0
 global g_webMsgQueue     := []     ; page messages waiting to be handled outside the WebView2 callback
 global g_wv2Ready        := false  ; set true on NavigationCompleted, false on ProcessFailed
@@ -550,9 +552,16 @@ OnWinResize(g, minMax, w, h) {
 OnNavigationCompleted(sender, args) {
     global g_wv2Ready, g_hkMarkWord, g_firstRun, g_pendingMarkWord, g_pendingMarkTick
     g_wv2Ready := true
+    global g_pendingSelectId, g_pendingSelectTick
     if (g_hkMarkWord != "")
         try Hotkey(g_hkMarkWord, "On")
-    _SafeSend(sender,"window.initData(" BuildPhrasesJson() ")")
+    ; An Edit click (or LastFired hotkey) that had to (re)create the WebView2 left
+    ; its phrase id here - initData opens it in the side panel once the list exists.
+    local selJson := ""
+    if (g_pendingSelectId != "" && A_TickCount - g_pendingSelectTick < 30000)
+        selJson := "," JSON.Dump(g_pendingSelectId)
+    g_pendingSelectId := ""
+    _SafeSend(sender,"window.initData(" BuildPhrasesJson() selJson ")")
     _SafeSend(sender,"window.receiveEncStatus(" BuildEncStatusJson() ")")
     _SafeSend(sender,"window.receiveAiSettings(" BuildAISettingsJson() ")")
     _SafeSend(sender,"window.receiveDictSettings(" BuildDictSettingsJson() ")")
@@ -6055,7 +6064,7 @@ _GuiHkFire(name, *) {
 }
 
 ShowLastFiredInGui(*) {
-    global wv2Core, g_lastFired, wv2Win
+    global wv2Core, g_lastFired, wv2Win, g_wv2Ready, g_pendingSelectId, g_pendingSelectTick
     if !IsObject(g_lastFired) || !IsObject(g_lastFired.hs)
         return
     ShowWv2Win()
@@ -6081,6 +6090,15 @@ CreateUndoPopup() {
     p.OnEvent("Close", (*) => HideUndoPopup())
     g_undoPopup := p
 }
+    ; Pump the message loop so any pending ProcessFailed event can fire and clear g_wv2Ready
+    Sleep(5)
+    if (!g_wv2Ready) {
+        ; The WebView2 was released or never created: ShowWv2Win has just started
+        ; creating it, so hand the phrase to NavigationCompleted (initData selects it).
+        g_pendingSelectId := g_lastFired.hs.id
+        g_pendingSelectTick := A_TickCount
+        return
+    }
 
 ShowUndoPopup(*) {
     global g_undoPopup, g_lastFired
