@@ -118,6 +118,7 @@ global g_stepSegments     := []   ; phrase segments for current step-through (ar
 global g_stepIdx          := 0    ; 1-based index of last pasted segment (0 = inactive)
 global g_stepLabels       := []   ; label names loaded from INI (legacy | system)
 global g_stepKey          := ""   ; hotkey string for legacy StepNext
+global g_stepKeyReg       := ""   ; what ApplyHotkeyPair registered for it
 global g_stepPrevKey      := ""   ; keyboard twin of the popup's "◄ Föregående"
 global g_stepHs           := ""   ; hs object for undo reference
 global g_stepKeepHeaders  := false ; popup toggle: keep section headers when inserting
@@ -2017,13 +2018,8 @@ _SaveHotkeySettings(msg) {
     InitGuiHotkeys()
     ; Re-init step key (may have changed)
     global g_stepKey
-    newStepKey := _HkEffective("StepNext")
-    if (g_stepKey != "" && g_stepKey != newStepKey)
-        try Hotkey(g_stepKey, "Off")
-    g_stepKey := newStepKey
-    if (g_stepKey != "")
-        try Hotkey(g_stepKey, StepNextHotkey, "On")
-    ApplyStepPrevHotkey()
+    g_stepKey := _HkEffective("StepNext")
+    InitStepKey()
 }
 
 ; ── Popup settings ─────────────────────────────────────────────────────────────
@@ -5223,37 +5219,43 @@ StepPrevKeyFor(stepKey) {
     return InStr(stepKey, "^") ? "" : "^" stepKey
 }
 
+; A CapsLock step key (">^!v") gets the same treatment as in ApplyHotkeyPair: the
+; bare key under a criterion that reads the modifiers physically, since Sostenuto
+; swallows the Alt and a literal "+>^!v" would never match.
 ApplyStepPrevHotkey() {
     global g_stepKey, g_stepPrevKey
+    static cond := _StepCtx
     newKey := StepPrevKeyFor(g_stepKey)
     if (newKey = g_stepPrevKey)
         return
     if (g_stepPrevKey != "") {
-        HotIf(_StepCtx)
-        try Hotkey(g_stepPrevKey, "Off")
+        HotIf(cond)
+        try Hotkey((spec := _CapsSpec(g_stepPrevKey)) ? "*" spec[2] : g_stepPrevKey, "Off")
         HotIf()
     }
     g_stepPrevKey := ""
     if (newKey = "")
         return
-    HotIf(_StepCtx)
+    if (spec := _CapsSpec(newKey))
+        cond := _StepPrevCapsCond.Bind(spec[1]), hk := "*" spec[2]
+    else
+        cond := _StepCtx, hk := newKey
+    HotIf(cond)
     try {
-        Hotkey(newKey, (*) => _StepPopupPrev(), "On")
+        Hotkey(hk, (*) => _StepPopupPrev(), "On")
         g_stepPrevKey := newKey
     }
     HotIf()
 }
 
+_StepPrevCapsCond(mods, *) => StepActive() && _HkCondCapsMods(mods)
+
+; Always armed so an idle press starts step-insertion (not only advances mid-run).
+; Through ApplyHotkeyPair, so a CapsLock key (">^!v") works like the other hotkeys:
+; registered literally, it never saw the Alt that Sostenuto swallows.
 InitStepKey() {
-    global g_stepKey
-    if (g_stepKey = "")
-        return
-    try {
-        ; Always armed so an idle press starts step-insertion (not only advances mid-run).
-        Hotkey(g_stepKey, StepNextHotkey, "On")
-    } catch {
-        g_stepKey := ""
-    }
+    global g_stepKey, g_stepKeyReg
+    ApplyHotkeyPair(&g_stepKeyReg, g_stepKey, StepNextHotkey)
     ApplyStepPrevHotkey()
 }
 
@@ -5534,8 +5536,6 @@ StartStepThrough(hs, rawPhrase) {
     g_stepSegments := segs
     g_stepIdx      := 1
     g_stepHs       := hs
-    if (g_stepKey != "")
-        try Hotkey(g_stepKey, "On")
     _StepInsertSegment(segs[1])
     CreateStepPopup()
     ShowStepPopup()
@@ -5571,8 +5571,6 @@ ClearStepState(done := false) {
     global g_stepSegments, g_stepIdx, g_stepKey, g_stepPopup
     g_stepSegments := []
     g_stepIdx      := 0
-    if (g_stepKey != "")
-        try Hotkey(g_stepKey, "On")   ; stay armed so the key can start the next step-insert
     if !IsSet(g_stepPopup) || !IsObject(g_stepPopup)
         return
     if done {
