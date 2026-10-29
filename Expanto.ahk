@@ -2451,13 +2451,41 @@ RebuildFileSimple(filepath) {
     HS_ALL := newList
 }
 
+; Turn off a file's hotstrings from its old data, before it is re-parsed. AHK keeps
+; ONE hotstring per trigger, so turning off a trigger here also turns it off for a
+; phrase with the same trigger in another file - a phrase just MOVED out of this
+; file, above all: the move registers it in the target first, then rebuilding the
+; source switched the shared hotstring off again ("ar-wt" moved from njurcancer.ahk
+; to limslab.ahk never expanded, 2026-10-16). Hand such triggers back to the
+; enabled phrase in the other file.
+_HsUnregisterFile(filepath) {
+    global HS_ALL
+    trigs := Map()
+    trigs.CaseSense := "Off"
+    for hs in HS_ALL {
+        if (hs.filepath != filepath)
+            continue
+        _HsRegister(hs, 0)
+        trigs[hs.short] := true
+        for alias in hs.aliases
+            trigs[alias] := true
+    }
+    if !trigs.Count
+        return
+    for hs in HS_ALL {
+        if (hs.filepath = filepath || hs.disabled || !FileHsEnabled(hs.filepath))
+            continue
+        shared := trigs.Has(hs.short)
+        for alias in hs.aliases
+            shared := shared || trigs.Has(alias)
+        if shared
+            _HsRegister(hs, 1)
+    }
+}
+
 ; Rebuild one file in HS_ALL, then re-register all hotstrings
 RebuildAndReload(filepath) {
-    global HS_ALL
-    ; Disable hotstrings from old data before rebuilding
-    for hs in HS_ALL
-        if (hs.filepath = filepath)
-            _HsRegister(hs, 0)
+    _HsUnregisterFile(filepath)   ; disable hotstrings from old data before rebuilding
     RebuildFileSimple(filepath)
     init_hotstrings_file(filepath)
 }
@@ -2465,9 +2493,7 @@ RebuildAndReload(filepath) {
 ; Fast single-file rebuild: disables/re-registers only that file's hotstrings (not all)
 _RebuildFileOnly(filepath) {
     global HS_ALL
-    for hs in HS_ALL
-        if (hs.filepath = filepath)
-            _HsRegister(hs, 0)
+    _HsUnregisterFile(filepath)
     RebuildFileSimple(filepath)
     en := FileHsEnabled(filepath) ? 1 : 0
     for hs in HS_ALL {
@@ -3151,9 +3177,7 @@ _BulkSaveRun(ids, upd) {
     ; hotstrings - per anrop. Filvis inaktivering + omparsning + filskopad
     ; omregistrering i stället.
     for fp, _ in changedFiles {
-        for hs in HS_ALL
-            if (hs.filepath = fp)
-                _HsRegister(hs, 0)
+        _HsUnregisterFile(fp)
         RebuildFileSimple(fp)
         init_hotstrings_file(fp)
     }
