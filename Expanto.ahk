@@ -215,6 +215,8 @@ _AT(key) {
         "watcher.updated", ["Frasfil uppdaterad externt ↺", "Phrase file updated externally ↺"],
         "prompt.title",    ["Fyll i fält",                  "Fill in fields"],
         "prompt.cancel",   ["Avbryt",                       "Cancel"],
+        "prompt.rxbad",    ["{1}: värdet har inte rätt format.`n`nMönster: {2}",
+                            "{1}: the value does not have the expected format.`n`nPattern: {2}"],
         "altpick.title",   ["Välj frastext",                "Choose phrase text"],
         "dup.dyn.title",   ["Dynamiska fält",               "Dynamic fields"],
         "dup.dyn.body",    ["Den här frasen innehåller dynamiska fält.`n`nVill du fylla i fälten nu?`n`nJa = fyll i värden    Nej = duplicera med tomma fält",
@@ -551,8 +553,8 @@ OnWinResize(g, minMax, w, h) {
 
 OnNavigationCompleted(sender, args) {
     global g_wv2Ready, g_hkMarkWord, g_firstRun, g_pendingMarkWord, g_pendingMarkTick
-    g_wv2Ready := true
     global g_pendingSelectId, g_pendingSelectTick
+    g_wv2Ready := true
     if (g_hkMarkWord != "")
         try Hotkey(g_hkMarkWord, "On")
     ; An Edit click (or LastFired hotkey) that had to (re)create the WebView2 left
@@ -3866,10 +3868,13 @@ HasDynamicFields(text) => RegExMatch(text, "\{[^}]+\}") > 0
 _CollectManualDynFields(text) {
     reserved := Map("date", 1, "time", 1, "clipboard", 1, "cursor", 1)
     fields := [], seen := Map(), pos := 1
+    rxDefs := _ExtractRegexFields(&text)   ; regex fields stay unfilled in the copy
     while RegExMatch(text, "\{([^}]+)\}", &m, pos) {
         pos  := m.Pos + m.Len
         name := Trim(m[1])
         if (reserved.Has(StrLower(name)) || seen.Has(name))
+            continue
+        if (rxDefs.Has(name) || _IsRegexFieldRef(name, rxDefs))
             continue
         if (InStr(name, "=") && !ParseChoiceField(name).choice)   ; skip resolved {key=value}; KEEP {name=[a/b]} and {name=a/b} choices
             continue
@@ -4424,8 +4429,80 @@ ResolveDateFields(phrase) {
 _IsDateField(name) =>
     RegExMatch(name, "i)^(date|datum|time|tid|week|vecka|veckonummer)([+-]\d+)?(:.+)?$") > 0
 
+; ── Regex fields: {namn~mönster} ─────────────────────────────────────────────
+; One field the user fills in (prefilled from the clipboard when it matches);
+; the whole value goes where the field stands, and {namn.1} / {namn.grupp}
+; elsewhere in the phrase take its capture groups. E.g. "2026-0042" typed once:
+;   …/archive/{ref.1}/{ref~(\d{4})-(\d+)}.pdf
+; The pattern may hold balanced braces (\d{2}), so declarations are cut out —
+; replaced by a plain {namn} — before the generic {…} field scan sees them.
+; Returns name → pattern; unbalanced or invalid patterns are left as they are.
+_ExtractRegexFields(&phrase) {
+    defs := Map(), pos := 1
+    while RegExMatch(phrase, "\{([^{}~|]+)~", &m, pos) {
+        pos := m.Pos + m.Len
+        name := Trim(m[1])
+        if (StrLower(SubStr(name, 1, 4)) = "run:")   ; {run:C:\PROGRA~1\…} is a command
+            continue
+        depth := 1, i := pos, n := StrLen(phrase)
+        while (i <= n && depth) {
+            c := SubStr(phrase, i, 1)
+            if (c = "\")
+                i++                                  ; \{ and \} are literal braces
+            else if (c = "{")
+                depth++
+            else if (c = "}")
+                depth--
+            i++
+        }
+        if depth
+            continue
+        pat := SubStr(phrase, pos, i - 1 - pos)
+        try RegExMatch("", _RegexFieldAnchored(pat))
+        catch
+            continue
+        defs[name] := pat
+        phrase := SubStr(phrase, 1, m.Pos - 1) "{" name "}" SubStr(phrase, i)
+        pos := m.Pos + StrLen(name) + 2
+    }
+    return defs
+}
+
+; The pattern must match the whole value; a leading AHK options prefix ("i)")
+; stays in front of the anchors.
+_RegexFieldAnchored(pat) {
+    opts := ""
+    if RegExMatch(pat, "^([imsxADJUXPSC``]+\))(.*)$", &o)
+        opts := o[1], pat := o[2]
+    return opts "^(?:" pat ")$"
+}
+
+; Is {name} a capture-group reference {field.N} of a declared regex field?
+_IsRegexFieldRef(name, defs) =>
+    RegExMatch(name, "^(.+)\.([^.]+)$", &rm) && defs.Has(rm[1])
+
+; Fills {field.N} / {field.grupp} from each regex field's value in vals.
+_FillRegexRefs(phrase, defs, vals) {
+    for name, pat in defs {
+        val := vals.Has(name) ? Trim(vals[name]) : ""
+        mv := ""
+        if (val != "")
+            try RegExMatch(val, _RegexFieldAnchored(pat), &mv)
+        pos := 1
+        while RegExMatch(phrase, "\{\Q" name "\E\.([^{}.]+)\}", &rr, pos) {
+            g := rr[1], rep := ""
+            if IsObject(mv)
+                try rep := IsDigit(g) ? mv[Integer(g)] : mv[g]
+            phrase := SubStr(phrase, 1, rr.Pos - 1) rep SubStr(phrase, rr.Pos + rr.Len)
+            pos := rr.Pos + StrLen(rep)
+        }
+    }
+    return phrase
+}
+
 ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
     global g_dynMode, g_dynAppModes, g_coupleLastTick, g_pendingRuns
+    rxDefs := _ExtractRegexFields(&phrase)   ; first: patterns may contain braces
     phrase := ResolveDateFields(phrase)
     ; Only touch the clipboard when the phrase actually asks for it. Reading
     ; A_Clipboard forces the OS to render CF_UNICODETEXT, which costs real time when
@@ -4457,6 +4534,8 @@ ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
             continue
         if _IsKeyCmd(name)   ; {BS 3}, {Left 28}, {U+…} are keystrokes, not fields
             continue
+        if _IsRegexFieldRef(name, rxDefs)   ; {fält.1} comes from the regex field's value
+            continue
         seen[name] := true
         fields.Push(name)
     }
@@ -4475,7 +4554,7 @@ ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
             g_coupleLastTick := A_TickCount
         }
         if (!fields.Length)
-            return { ok: true, text: phrase }
+            return { ok: true, text: _FillRegexRefs(phrase, rxDefs, IsObject(coupleRc) ? coupleRc.ctx : Map()) }
     }
 
     ; Resolve mode: check per-app overrides first (process name or title: prefix)
@@ -4521,6 +4600,8 @@ ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
     }
     if (coupleStore.Length)            ; coupled prompts must be captured to be memorised
         mode := "dialog"
+    if (rxDefs.Count)                  ; a regex field's value is needed for its {fält.N}
+        mode := "dialog"
 
     if (mode = "inline") {
         for i, name in fields {
@@ -4529,9 +4610,15 @@ ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
         return { ok: true, text: phrase }
     }
 
-    r := PromptDynamicFields(fields, IsObject(coupleRc) ? coupleRc.couplings : "")
+    r := PromptDynamicFields(fields, IsObject(coupleRc) ? coupleRc.couplings : "", rxDefs)
     if (!r.ok)
         return { ok: false, text: "" }
+    if (rxDefs.Count) {
+        known := IsObject(coupleRc) ? coupleRc.ctx.Clone() : Map()
+        for name, val in r.vals
+            known[name] := val
+        phrase := _FillRegexRefs(phrase, rxDefs, known)
+    }
     for name, val in r.vals
         phrase := StrReplace(phrase, "{" name "}", val)
     if (coupleStore.Length && IsObject(coupleRc)) {
@@ -4576,10 +4663,13 @@ ParseChoiceField(content) {
     return { choice: true, label: (label != "" ? label : optsStr), options: opts, chooseIdx: defaultIdx }
 }
 
-PromptDynamicFields(fields, couplings := "") {
+PromptDynamicFields(fields, couplings := "", rxDefs := "") {
     dg := Gui("+AlwaysOnTop +ToolWindow +OwnDialogs", _AT("prompt.title"))
     dg.SetFont("s10", "Segoe UI")
     ctrls := Map()
+    if !IsObject(rxDefs)
+        rxDefs := Map()
+    clip := "", clipRead := false
     for name in fields {
         cf := ParseChoiceField(name)
         dg.AddText("xm w130 h22 +0x200", (cf.choice ? cf.label : name) ":")
@@ -4587,13 +4677,27 @@ PromptDynamicFields(fields, couplings := "") {
             ctrls[name] := { ctrl: dg.AddDropDownList("x+6 yp w240 Choose" cf.chooseIdx, cf.options), choice: true }
         else
             ctrls[name] := { ctrl: dg.AddEdit("x+6 yp w240 h22"), choice: false }
+        if rxDefs.Has(name) {
+            ; Prefill from the clipboard when it already holds a matching value
+            if !clipRead
+                try clip := Trim(A_Clipboard, " `t`r`n"), clipRead := true
+            if (clip != "" && RegExMatch(clip, _RegexFieldAnchored(rxDefs[name])))
+                ctrls[name].ctrl.Value := clip
+        }
     }
     vals := Map(), state := { done: false, ok: false }
     depMap := Map()      ; keyField → [dependent fields shown in this dialog]
     finish(isOk, *) {
         if (isOk)
+            for nm, pat in rxDefs
+                if (ctrls.Has(nm) && !RegExMatch(Trim(ctrls[nm].ctrl.Value), _RegexFieldAnchored(pat))) {
+                    MsgBox(Format(_AT("prompt.rxbad"), nm, pat), _AT("prompt.title"), "Icon! Owner" dg.Hwnd)
+                    try ctrls[nm].ctrl.Focus()
+                    return
+                }
+        if (isOk)
             for nm, c in ctrls
-                vals[nm] := c.choice ? c.ctrl.Text : c.ctrl.Value
+                vals[nm] := c.choice ? c.ctrl.Text : (rxDefs.Has(nm) ? Trim(c.ctrl.Value) : c.ctrl.Value)
         state.ok := isOk, state.done := true
         dg.Destroy()
     }
@@ -6068,6 +6172,15 @@ ShowLastFiredInGui(*) {
     if !IsObject(g_lastFired) || !IsObject(g_lastFired.hs)
         return
     ShowWv2Win()
+    ; Pump the message loop so any pending ProcessFailed event can fire and clear g_wv2Ready
+    Sleep(5)
+    if (!g_wv2Ready) {
+        ; The WebView2 was released or never created: ShowWv2Win has just started
+        ; creating it, so hand the phrase to NavigationCompleted (initData selects it).
+        g_pendingSelectId := g_lastFired.hs.id
+        g_pendingSelectTick := A_TickCount
+        return
+    }
     if IsSet(wv2Core)
         _SafeSend(wv2Core,"window.selectPhrase(" JSON.Dump(g_lastFired.hs.id) ")")
 }
@@ -6090,15 +6203,6 @@ CreateUndoPopup() {
     p.OnEvent("Close", (*) => HideUndoPopup())
     g_undoPopup := p
 }
-    ; Pump the message loop so any pending ProcessFailed event can fire and clear g_wv2Ready
-    Sleep(5)
-    if (!g_wv2Ready) {
-        ; The WebView2 was released or never created: ShowWv2Win has just started
-        ; creating it, so hand the phrase to NavigationCompleted (initData selects it).
-        g_pendingSelectId := g_lastFired.hs.id
-        g_pendingSelectTick := A_TickCount
-        return
-    }
 
 ShowUndoPopup(*) {
     global g_undoPopup, g_lastFired

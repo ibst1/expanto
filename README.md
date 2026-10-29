@@ -323,6 +323,55 @@ Slash notation without brackets also works: `{low/high}`.
 
 Fills the field with a default value the user can override in the dialog — useful for standard answers that occasionally change.
 
+### Regex fields
+
+```
+{fieldname~pattern}
+```
+
+One field whose value must match a [regular expression](https://www.autohotkey.com/docs/v2/misc/RegEx-QuickRef.htm)
+(the whole value; `i)` and other option prefixes work). The value is inserted
+where the field stands, and `{fieldname.1}`, `{fieldname.2}` … — or
+`{fieldname.name}` for a named group `(?<name>…)` — insert its capture groups
+anywhere else in the phrase. Type a compound value once and reuse its parts.
+
+**How it works**, step by step:
+
+1. Before anything else, Expanto finds each `{name~pattern}` declaration and
+   turns it into a plain `{name}` field, remembering the pattern.
+2. The field dialog shows one input for `name`. `{name.1}` etc. are not
+   prompted — they are derived from that input.
+3. On OK the value is matched against the pattern. A mismatch shows a message
+   and keeps the dialog open; a match inserts the value at `{name}` and each
+   capture group at its `{name.N}` / `{name.groupname}`.
+
+**Example** — a document archive sorted into one folder per year, where you
+usually have a reference like `2026-0042` on the clipboard:
+
+```
+https://docs.example.com/archive/{ref.1}/{ref~(\d{4})-(\d+)}.pdf
+```
+
+Trigger it with `2026-0042` on the clipboard, press Enter, and you get
+
+```
+https://docs.example.com/archive/2026/2026-0042.pdf
+```
+
+With named groups and an options prefix (case-insensitive):
+
+```
+Order {order~i)(?<country>[a-z]{2})-(?<num>\d+)} — country {order.country}, number {order.num}
+```
+
+`se-1234` → `Order se-1234 — country se, number 1234`.
+
+The field is prefilled from the clipboard when the clipboard holds a matching
+value, and a value that does not match is refused (the dialog stays open).
+Phrases with a regex field always use the dialog. The pattern may contain
+balanced braces (`\d{2}`); use `\{` / `\}` for literal ones. Avoid `|` when step
+labels are configured — it splits the phrase into steps.
+
 ### Fill modes
 
 Choose in **Settings → Dynamic fields** (with per-app overrides):
