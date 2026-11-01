@@ -238,6 +238,10 @@ _AT(key) {
         "url.openFile",    ["Öppna fil",                    "Open file"],
         "url.openFolder",  ["Öppna mapp",                   "Open folder"],
         "url.close",       ["Stäng",                        "Close"],
+        "notice.file",     ["Fil",                          "File"],
+        "notice.cat",      ["Kategori",                     "Category"],
+        "notice.tags",     ["Taggar",                       "Tags"],
+        "notice.edit",     ["✎ Ändra",                      "✎ Change"],
         "url.failed",      ["Kunde inte öppna:",            "Could not open:"],
         "run.confirm",     ["Frasen vill köra det här kommandot:", "The phrase wants to run this command:"],
         "run.fail",        ["Kunde inte köra:",             "Could not run:"],
@@ -833,8 +837,17 @@ _HandleWebMessage(sender, raw) {
                 RebuildAndReload(moveFile)
             _SafeSend(sender, "window.initData(" BuildPhrasesJson() ")")
         }
+        ; Notice of the AI's choices once the metadata is final (after the
+        ; post-save fill when that runs; the deferred rebuild is done by 3.5 s)
+        notice := ""
+        if (msg.Has("insertAfterSave") && msg["insertAfterSave"] && msg.Has("aiNotice") && msg["aiNotice"]) {
+            noticeId := target "|" trigger
+            notice := () => ShowNewPhraseNotice(noticeId)
+        }
         if (aiAuto)
-            SetTimer(() => _AIAutoFillNew(target, trigger), -3500)
+            SetTimer(() => _AIAutoFillNew(target, trigger, notice), -3500)
+        else if (notice != "")
+            SetTimer(notice, -3500)
 
     } else if (action = "movePhrase") {
         hs := FindHsById(msg["id"])
@@ -6190,21 +6203,29 @@ _GuiHkFire(name, *) {
 }
 
 ShowLastFiredInGui(*) {
-    global wv2Core, g_lastFired, wv2Win, g_wv2Ready, g_pendingSelectId, g_pendingSelectTick
+    global g_lastFired
     if !IsObject(g_lastFired) || !IsObject(g_lastFired.hs)
         return
+    ShowPhraseInGui(g_lastFired.hs.id)
+}
+
+ShowPhraseInGui(id) {
+    global wv2Core, wv2Win, g_wv2Ready, g_pendingSelectId, g_pendingSelectTick
     ShowWv2Win()
     ; Pump the message loop so any pending ProcessFailed event can fire and clear g_wv2Ready
     Sleep(5)
     if (!g_wv2Ready) {
         ; The WebView2 was released or never created: ShowWv2Win has just started
         ; creating it, so hand the phrase to NavigationCompleted (initData selects it).
-        g_pendingSelectId := g_lastFired.hs.id
+        g_pendingSelectId := id
         g_pendingSelectTick := A_TickCount
         return
     }
+    ; Send the list along: a phrase just added with Save & insert is in HS_ALL
+    ; but reaches the GUI only with the deferred rebuild ~3 s later, and
+    ; selectPhrase on an id the list lacks does nothing.
     if IsSet(wv2Core)
-        _SafeSend(wv2Core,"window.selectPhrase(" JSON.Dump(g_lastFired.hs.id) ")")
+        _SafeSend(wv2Core,"window.initData(" BuildPhrasesJson() "," JSON.Dump(id) ")")
 }
 
 ; ══════════════════════════════════════════════════════════════════════════════
@@ -6258,6 +6279,43 @@ _DoCopyClick(*) {
 _DoEditClick(*) {
     HideUndoPopup()
     ShowLastFiredInGui()
+}
+
+; ══════════════════════════════════════════════════════════════════════════════
+; New-phrase notice — file, category and tags the AI chose, after Save & insert
+; ══════════════════════════════════════════════════════════════════════════════
+
+ShowNewPhraseNotice(id) {
+    static p := ""
+    hs := FindHsById(id)
+    if !IsObject(hs)
+        return
+    if IsObject(p)
+        try p.Destroy()
+    lbl := ReadFileSettings(hs.filepath)["label"]
+    if (lbl = "")
+        SplitPath(hs.filepath, , , , &lbl)
+    tags := IsObject(hs.tags) ? ArrJoin(hs.tags, ", ") : hs.tags
+    p := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000", "ExpantoNotice")
+    p.BackColor := "1E2127"
+    p.MarginX := 10, p.MarginY := 8
+    p.SetFont("s10 bold cWhite", "Segoe UI")
+    p.AddText("w280", "✨ " hs.short)
+    p.SetFont("s9 norm c9DA5B4")
+    for row in [["notice.file", lbl], ["notice.cat", hs.category], ["notice.tags", tags]] {
+        p.AddText("xm w70", _AT(row[1]) ":")
+        p.SetFont("cWhite")
+        p.AddText("x+4 yp w206", Trim(row[2]) != "" ? row[2] : "—")
+        p.SetFont("c9DA5B4")
+    }
+    p.SetFont("s10 cDefault")
+    p.AddButton("xm w90 h26", _AT("notice.edit")).OnEvent("Click", (*) => (p.Hide(), ShowPhraseInGui(id)))
+    p.AddButton("x+4 yp w30 h26", "✕").OnEvent("Click", (*) => p.Hide())
+    CoordMode("Mouse", "Screen")
+    MouseGetPos(&mx, &my)
+    p.Show("x" (mx + 12) " y" (my + 20) " NoActivate AutoSize")
+    shown := p
+    SetTimer(() => (p = shown) && p.Hide(), -10000)   ; a newer notice keeps its own timer
 }
 
 ; ══════════════════════════════════════════════════════════════════════════════

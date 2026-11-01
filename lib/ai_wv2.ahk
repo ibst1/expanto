@@ -573,17 +573,18 @@ _AIDoSuggest(p) {
 ; ── Auto-fill metadata for a just-saved NEW phrase (quick-add AI checkbox) ────
 ; Runs deferred, after the file rebuild, so the phrase exists in HS_ALL.
 ; Fills ONLY fields the user left empty — never overwrites manual input.
-_AIAutoFillNew(filepath, trigger) {
+; onDone (optional) runs once the metadata is final, whether or not the AI was called.
+_AIAutoFillNew(filepath, trigger, onDone := "") {
     global wv2Core
     if (!AIReady() || AIExcluded(filepath))
-        return
+        return _Finish()
     hs := FindHsById(filepath "|" trigger)
     if !IsObject(hs)
-        return
+        return _Finish()
     ; Nothing left to fill (the live suggestion got there first) → skip the API call
     if (Trim(hs.category) != "" && IsObject(hs.tags) && hs.tags.Length
         && Trim(hs.comment) != "" && Trim(hs.language) != "")
-        return
+        return _Finish()
     ; Asynchronous: by now the phrase is already inserted and the previous
     ; window has focus; the model answers in the background and the metadata
     ; is written when it arrives, without freezing hotstrings meanwhile.
@@ -591,13 +592,19 @@ _AIAutoFillNew(filepath, trigger) {
 
     _Done(s, err) {
         if (err != "")
-            return
+            return _Finish()
         ; The list may have been rebuilt while we waited: merge into the CURRENT
         ; object for this id, not the one captured before the request.
         hs := FindHsById(filepath "|" trigger)
         if !IsObject(hs)
-            return
+            return _Finish()
         _AIApplyAutoFill(hs, _AISanitizeLang(s))
+        _Finish()
+    }
+
+    _Finish() {
+        if (onDone != "")
+            onDone()
     }
 }
 

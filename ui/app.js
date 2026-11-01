@@ -4732,6 +4732,9 @@ function saveNewPhrase(insertAfterSave = false) {
                && document.getElementById('fAiAuto')?.checked
                && !(document.getElementById('fCat').value.trim()
                     && document.getElementById('fLang').value.trim())),
+    // After Save & insert, show what the AI chose (file, category, tags)
+    aiNotice: !!(g_aiEnabled && !file.toLowerCase().endsWith('.enc')
+                 && document.getElementById('fAiAuto')?.checked),
   });
   localStorage.setItem('expLastNewFile', file);
   _aiLiveReset();
