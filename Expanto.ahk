@@ -127,6 +127,9 @@ global g_stepPopup        := unset
 
 ; ── Undo popup ────────────────────────────────────────────────────────────────
 global g_undoPopup := unset
+global g_undoMeta  := Map()   ; meta-row text controls when the popup shows the AI's choices
+global g_noticeId  := ""      ; new phrase whose AI choices the popup should show
+global g_noticeFinal := false ; its metadata is final (post-save AI fill done)
 
 ; ── Usage tracking ────────────────────────────────────────────────────────────
 global g_usageMap  := Map()   ; phraseId → ISO timestamp of last use
@@ -177,6 +180,7 @@ global g_hintSuppressed := false
 global g_hintWord     := ""
 global g_hintMinLen   := Integer(IniRead(inifile, "Popup", "Chars",   2))
 global g_hintTimeout  := Integer(IniRead(inifile, "Popup", "Timeout", 5))
+global g_undoPos      := IniRead(inifile, "Popup", "UndoPos", "mouse")   ; after-insert popup: mouse | bottomright
 global g_hintPinned   := false   ; set once the user navigates the popup — no auto-close until hidden
 global g_hintMaxRows  := 8
 global g_hintFuzzy    := IniRead(inifile, "Popup", "Fuzzy", 0) != "0"
@@ -241,7 +245,7 @@ _AT(key) {
         "notice.file",     ["Fil",                          "File"],
         "notice.cat",      ["Kategori",                     "Category"],
         "notice.tags",     ["Taggar",                       "Tags"],
-        "notice.edit",     ["✎ Ändra",                      "✎ Change"],
+        "notice.title",    ["✨ AI-val",                    "✨ AI choices"],
         "url.failed",      ["Kunde inte öppna:",            "Could not open:"],
         "run.confirm",     ["Frasen vill köra det här kommandot:", "The phrase wants to run this command:"],
         "run.fail",        ["Kunde inte köra:",             "Could not run:"],
@@ -812,13 +816,21 @@ _HandleWebMessage(sender, raw) {
             }
         }
         aiAuto := msg.Has("aiAuto") && msg["aiAuto"]
+        global g_noticeId, g_noticeFinal
+        g_noticeId := "", g_noticeFinal := false
         if (msg.Has("insertAfterSave") && msg["insertAfterSave"]) {
+            ; The after-insert popup also lists the AI's file/category/tags
+            if (msg.Has("aiNotice") && msg["aiNotice"])
+                g_noticeId := target "|" trigger
             rawText := msg.Has("insertText") ? msg["insertText"] : ""
             if (rawText != "") {
                 global wv2Win, g_wv2Shown
+                ; Parse the file so the insert knows the phrase (undo, popup)
+                RebuildFileSimple(target)
                 g_wv2Shown := false
                 wv2Win.Hide()
-                SetTimer(() => DoDirectInsertRaw(rawText), -1)
+                newId := target "|" trigger
+                SetTimer(() => DoDirectInsertRaw(rawText, newId), -1)
                 SetTimer(() => _RebuildAndNotify(target, moveFile), -3000)
             } else {
                 ; Parse only this file into memory (no hotstring re-registration
@@ -840,8 +852,8 @@ _HandleWebMessage(sender, raw) {
         ; Notice of the AI's choices once the metadata is final (after the
         ; post-save fill when that runs; the deferred rebuild is done by 3.5 s)
         notice := ""
-        if (msg.Has("insertAfterSave") && msg["insertAfterSave"] && msg.Has("aiNotice") && msg["aiNotice"]) {
-            noticeId := target "|" trigger
+        if (g_noticeId != "") {
+            noticeId := g_noticeId
             notice := () => ShowNewPhraseNotice(noticeId)
         }
         if (aiAuto)
@@ -1132,6 +1144,9 @@ _HandleWebMessage(sender, raw) {
         IniWrite(msg.Has("upKey")     ? msg["upKey"]     : "Up",     inifile, "Popup", "UpKey")
         IniWrite(msg.Has("downKey")   ? msg["downKey"]   : "Down",   inifile, "Popup", "DownKey")
         IniWrite(msg.Has("numKey") && msg["numKey"] != "" ? msg["numKey"] : "off", inifile, "Popup", "NumKey")
+        global g_undoPos
+        g_undoPos := msg.Has("undoPos") && msg["undoPos"] = "bottomright" ? "bottomright" : "mouse"
+        IniWrite(g_undoPos, inifile, "Popup", "UndoPos")
         g_hintsEnabled := msg.Has("enabled") && msg["enabled"] ? true : false
         g_hintFuzzy    := msg.Has("fuzzy")   && msg["fuzzy"]   ? true : false
         g_hintMinLen   := msg.Has("chars")   ? msg["chars"]   : 2
@@ -2116,7 +2131,8 @@ BuildPopupSettingsJson() {
         "insertKey", IniRead(inifile, "Popup", "InsertKey", "^Space"),
         "upKey",     IniRead(inifile, "Popup", "UpKey",     "Up"),
         "downKey",   IniRead(inifile, "Popup", "DownKey",   "Down"),
-        "numKey",    _ReadNumKeySetting()))
+        "numKey",    _ReadNumKeySetting(),
+        "undoPos",   IniRead(inifile, "Popup", "UndoPos", "mouse")))
 }
 
 ; Ctrl+digit is the default. "off" = explicitly disabled; a legacy EMPTY value
@@ -5847,7 +5863,8 @@ DoDirectInsert(id) {
 }
 
 ; Insert arbitrary raw text (used when trim-on-save differs from inserted text)
-DoDirectInsertRaw(text) {
+; id (optional): the phrase the text belongs to — makes it undoable and shows the popup
+DoDirectInsertRaw(text, id := "") {
     global g_prevWinId, g_lastFired, g_lastSent, g_lastCaretBack
     if (g_prevWinId = 0)
         return
@@ -5863,7 +5880,13 @@ DoDirectInsertRaw(text) {
     res := ExpandDynamic(unesc)
     if (res.ok)
         _DirectSendExpanded(res.text)
-    g_lastFired := { hs: {id: "", trigger: ""}, sent: g_lastSent, endChar: "", caretBack: g_lastCaretBack, undoable: (g_lastSent != "") }
+    hs := id != "" ? FindHsById(id) : ""
+    if IsObject(hs) {
+        g_lastFired := { hs: hs, sent: g_lastSent, endChar: "", caretBack: g_lastCaretBack, undoable: (g_lastSent != "") }
+        RecordUsage(hs.id)
+        SetTimer(ShowUndoPopup, -300)
+    } else
+        g_lastFired := { hs: {id: "", trigger: ""}, sent: g_lastSent, endChar: "", caretBack: g_lastCaretBack, undoable: false }
     global wv2Win, g_wv2Shown, g_markWordActive
     g_wv2Shown := false
     g_markWordActive := false
@@ -6232,36 +6255,87 @@ ShowPhraseInGui(id) {
 ; Undo popup — small non-activating overlay after every insertion
 ; ══════════════════════════════════════════════════════════════════════════════
 
-CreateUndoPopup() {
-    global g_undoPopup
+CreateUndoPopup(withMeta := false) {
+    global g_undoPopup, g_undoMeta
     if IsSet(g_undoPopup) && IsObject(g_undoPopup)
-        return
+        try g_undoPopup.Destroy()
     p := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000", "ExpantoUndo")
     p.BackColor := "1E2127"
     p.SetFont("s10", "Segoe UI")
     p.MarginX := 8, p.MarginY := 6
-    p.AddButton("w76 h26 cWhite", "↩ Ångra").OnEvent("Click",   (*) => _DoUndoClick())
+    g_undoMeta := Map()
+    if withMeta {
+        ; New phrase: file, category and tags the AI chose (Redigera changes them)
+        p.SetFont("s9 bold cWhite")
+        g_undoMeta["title"] := p.AddText("xm w236")
+        for key in ["file", "cat", "tags"] {
+            p.SetFont("s9 norm c9DA5B4")
+            p.AddText("xm w64", _AT("notice." key) ":")
+            p.SetFont("cWhite")
+            g_undoMeta[key] := p.AddText("x+4 yp w168")
+        }
+        p.SetFont("s10 norm cDefault")
+    }
+    p.AddButton((withMeta ? "xm y+8 " : "") "w76 h26 cWhite", "↩ Ångra").OnEvent("Click",   (*) => _DoUndoClick())
     p.AddButton("x+4 yp w76 h26 cWhite", "📋 Kopiera").OnEvent("Click", (*) => _DoCopyClick())
     p.AddButton("x+4 yp w76 h26 cWhite", "✎ Redigera").OnEvent("Click", (*) => _DoEditClick())
+    if withMeta
+        p.AddButton("x+4 yp w26 h26", "✕").OnEvent("Click", (*) => _DoNoticeClose())
     p.OnEvent("Close", (*) => HideUndoPopup())
     g_undoPopup := p
 }
 
+; Fill the meta rows from the phrase's current metadata
+_FillUndoMeta(hs) {
+    global g_undoMeta, g_noticeFinal
+    if !g_undoMeta.Has("file")
+        return
+    lbl := ReadFileSettings(hs.filepath)["label"]
+    if (lbl = "")
+        SplitPath(hs.filepath, , , , &lbl)
+    tags := IsObject(hs.tags) ? ArrJoin(hs.tags, ", ") : hs.tags
+    dash := v => Trim(v) != "" ? v : (g_noticeFinal ? "—" : "…")
+    g_undoMeta["title"].Value := _AT("notice.title") (g_noticeFinal ? "" : " …")
+    g_undoMeta["file"].Value  := lbl
+    g_undoMeta["cat"].Value   := dash(hs.category)
+    g_undoMeta["tags"].Value  := dash(tags)
+}
+
 ShowUndoPopup(*) {
-    global g_undoPopup, g_lastFired
+    global g_undoPopup, g_lastFired, g_noticeId, g_undoPos
     if !IsObject(g_lastFired) || !g_lastFired.undoable
         return
-    CreateUndoPopup()
-    CoordMode("Mouse", "Screen")
-    MouseGetPos(&mx, &my)
-    g_undoPopup.Show("x" (mx + 12) " y" (my - 70) " NoActivate AutoSize")
-    SetTimer(HideUndoPopup, -4000)
+    withMeta := g_noticeId != "" && IsObject(g_lastFired.hs) && g_lastFired.hs.id = g_noticeId
+    CreateUndoPopup(withMeta)
+    if withMeta
+        _FillUndoMeta(g_lastFired.hs)
+    if (g_undoPos = "bottomright") {
+        ; Like a Windows notification: bottom-right of the primary work area
+        g_undoPopup.Show("Hide AutoSize")
+        ; Raw pixels: Gui.GetPos is DPI-scaled but Show's x/y are not
+        prev := DetectHiddenWindows(true)
+        WinGetPos(, , &w, &h, g_undoPopup.Hwnd)
+        DetectHiddenWindows(prev)
+        MonitorGetWorkArea(MonitorGetPrimary(), , , &r, &b)
+        g_undoPopup.Show("x" (r - w - 12) " y" (b - h - 12) " NoActivate")
+    } else {
+        CoordMode("Mouse", "Screen")
+        MouseGetPos(&mx, &my)
+        g_undoPopup.Show("x" (mx + 12) " y" (my - 70) " NoActivate AutoSize")
+    }
+    SetTimer(HideUndoPopup, withMeta ? -10000 : -4000)
 }
 
 HideUndoPopup(*) {
     global g_undoPopup
     if IsSet(g_undoPopup) && IsObject(g_undoPopup)
         try g_undoPopup.Hide()
+}
+
+_DoNoticeClose(*) {
+    global g_noticeId
+    g_noticeId := ""       ; a late AI result must not bring it back
+    HideUndoPopup()
 }
 
 _DoUndoClick(*) {
@@ -6282,40 +6356,27 @@ _DoEditClick(*) {
 }
 
 ; ══════════════════════════════════════════════════════════════════════════════
-; New-phrase notice — file, category and tags the AI chose, after Save & insert
+; New-phrase metadata is final — show it in the after-insert popup
 ; ══════════════════════════════════════════════════════════════════════════════
 
 ShowNewPhraseNotice(id) {
-    static p := ""
-    hs := FindHsById(id)
+    global g_noticeId, g_noticeFinal, g_lastFired, g_undoPopup, g_undoMeta
+    if (g_noticeId != id)
+        return                  ; closed, or a newer phrase took over
+    g_noticeFinal := true
+    if !IsObject(g_lastFired) || !IsObject(g_lastFired.hs) || g_lastFired.hs.id != id
+        return                  ; undone, or something else was inserted since
+    hs := FindHsById(id)        ; the rebuilt object with the AI's metadata
     if !IsObject(hs)
         return
-    if IsObject(p)
-        try p.Destroy()
-    lbl := ReadFileSettings(hs.filepath)["label"]
-    if (lbl = "")
-        SplitPath(hs.filepath, , , , &lbl)
-    tags := IsObject(hs.tags) ? ArrJoin(hs.tags, ", ") : hs.tags
-    p := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000", "ExpantoNotice")
-    p.BackColor := "1E2127"
-    p.MarginX := 10, p.MarginY := 8
-    p.SetFont("s10 bold cWhite", "Segoe UI")
-    p.AddText("w280", "✨ " hs.short)
-    p.SetFont("s9 norm c9DA5B4")
-    for row in [["notice.file", lbl], ["notice.cat", hs.category], ["notice.tags", tags]] {
-        p.AddText("xm w70", _AT(row[1]) ":")
-        p.SetFont("cWhite")
-        p.AddText("x+4 yp w206", Trim(row[2]) != "" ? row[2] : "—")
-        p.SetFont("c9DA5B4")
-    }
-    p.SetFont("s10 cDefault")
-    p.AddButton("xm w90 h26", _AT("notice.edit")).OnEvent("Click", (*) => (p.Hide(), ShowPhraseInGui(id)))
-    p.AddButton("x+4 yp w30 h26", "✕").OnEvent("Click", (*) => p.Hide())
-    CoordMode("Mouse", "Screen")
-    MouseGetPos(&mx, &my)
-    p.Show("x" (mx + 12) " y" (my + 20) " NoActivate AutoSize")
-    shown := p
-    SetTimer(() => (p = shown) && p.Hide(), -10000)   ; a newer notice keeps its own timer
+    g_lastFired.hs := hs
+    visible := false
+    try visible := DllCall("IsWindowVisible", "ptr", g_undoPopup.Hwnd)
+    if (visible && g_undoMeta.Has("file")) {
+        _FillUndoMeta(hs)
+        SetTimer(HideUndoPopup, -10000)
+    } else
+        ShowUndoPopup()
 }
 
 ; ══════════════════════════════════════════════════════════════════════════════

@@ -133,6 +133,8 @@ const LANG = {
     'pop.numKey.alt': 'Alt+siffra (1–9)',
     'pop.numKey.shift': 'Shift+siffra (1–9)',
     'pop.tip': 'Tips: vänsterklick i popupen infogar förslaget; högerklick öppnar frasen i huvud-GUIt.',
+    'pop.secUndo': 'Popup efter infogning', 'pop.undoPos': 'Placering:',
+    'pop.undoPos.mouse': 'Vid muspekaren', 'pop.undoPos.br': 'Längst ner till höger',
     // — Dynamiska fält —
     'dyn.tokens': '<strong>Platshållare i frastexter</strong> — token fylls i automatiskt. {egna namn} efterfrågas vid infogning:<br><code>{date}</code> &nbsp;dagens datum (ÅÅÅÅ-MM-DD)<br><code>{time}</code> &nbsp;klockslag (HH:MM)<br><code>{clipboard}</code> &nbsp;innehållet i urklipp<br><code>{cursor}</code> &nbsp;här hamnar markören efter infogning<br><code>{valfritt namn}</code> &nbsp;ett fält som efterfrågas, t.ex. {namn}, {ärende}<br><code>{kön=han/hon}</code> &nbsp;dropdown med fasta alternativ (hakparenteser <code>{kön=[han/hon]}</code> går också bra); <code>*</code> markerar förvalt val, t.ex. {kön=*han/hon}<br><code>{nr~(\\d+)-(\\d+)}</code> &nbsp;regexfält: värdet måste matcha mönstret och förifylls från urklipp; <code>{nr.1}</code>, <code>{nr.2}</code> infogar grupperna på andra ställen i frasen',
     'dyn.defaultMode': 'Standardläge',
@@ -592,6 +594,8 @@ const LANG = {
     'pop.numKey.alt': 'Alt+digit (1–9)',
     'pop.numKey.shift': 'Shift+digit (1–9)',
     'pop.tip': 'Tip: left-click in the popup inserts the suggestion; right-click opens the phrase in the main window.',
+    'pop.secUndo': 'Popup after inserting', 'pop.undoPos': 'Position:',
+    'pop.undoPos.mouse': 'At the mouse pointer', 'pop.undoPos.br': 'Bottom right',
     // — Dynamic fields —
     'dyn.tokens': '<strong>Placeholders in phrase texts</strong> — tokens fill in automatically. {custom names} are prompted on insertion:<br><code>{date}</code> &nbsp;today\'s date (YYYY-MM-DD)<br><code>{time}</code> &nbsp;time of day (HH:MM)<br><code>{clipboard}</code> &nbsp;the clipboard contents<br><code>{cursor}</code> &nbsp;the caret lands here after insertion<br><code>{custom name}</code> &nbsp;a field that is prompted, e.g. {name}, {case}<br><code>{sex=he/she}</code> &nbsp;dropdown with fixed choices (brackets <code>{sex=[he/she]}</code> also work); <code>*</code> marks the default, e.g. {sex=*he/she}<br><code>{nr~(\\d+)-(\\d+)}</code> &nbsp;regex field: the value must match the pattern and is prefilled from the clipboard; <code>{nr.1}</code>, <code>{nr.2}</code> insert its groups elsewhere in the phrase',
     'dyn.defaultMode': 'Default mode',
@@ -1826,6 +1830,7 @@ window.receivePopupSettings = function(data) {
   set('popupUp',       data.upKey    ?? 'Up');
   set('popupDown',     data.downKey  ?? 'Down');
   set('popupNumKey',   data.numKey   ?? '^');
+  set('popupUndoPos',  data.undoPos  ?? 'mouse');
 };
 
 window.receiveFileSettings = function(data) {
@@ -5368,6 +5373,7 @@ function savePopupSettings() {
     upKey:     get('popupUp'),
     downKey:   get('popupDown'),
     numKey:    get('popupNumKey'),
+    undoPos:   get('popupUndoPos') || 'mouse',
   });
 }
 
