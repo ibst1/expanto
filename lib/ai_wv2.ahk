@@ -285,7 +285,7 @@ AIResetUsage() {
 AICollectVocab() {
     global HS_ALL
     cats := [], tags := [], files := []
-    seenC := Map(), seenT := Map(), seenF := Map()
+    seenC := Map(), seenT := Map(), seenF := Map(), catCount := Map(), byFile := Map()
     for hs in HS_ALL {
         c := Trim(hs.category)
         if (c != "" && !seenC.Has(c))
@@ -298,15 +298,64 @@ AICollectVocab() {
         SplitPath(hs.filepath, &nm)
         if (nm != "" && !seenF.Has(nm))
             files.Push(nm), seenF[nm] := true
+        if (nm != "" && c != "") {
+            if !catCount.Has(nm)
+                catCount[nm] := Map()
+            catCount[nm][c] := (catCount[nm].Has(c) ? catCount[nm][c] : 0) + 1
+        }
+        if (nm != "" && !IsEncPhrasePath(hs.filepath) && !AIExcluded(hs.filepath)) {
+            if !byFile.Has(nm)
+                byFile[nm] := []
+            byFile[nm].Push(hs)
+        }
     }
-    return { cats: cats, tags: tags, files: files }
+    return { cats: cats, tags: tags, files: files, fileInfo: _AIFileInfo(files, catCount, byFile) }
+}
+
+; One entry per readable file: name, most used categories and a sample of its
+; phrases. A bare name says nothing about what a file holds ("allman_jm1.ahk"),
+; and the file is chosen from this. Encrypted and excluded files are left out.
+_AIFileInfo(files, catCount, byFile) {
+    out := ""
+    for nm in files {
+        if !byFile.Has(nm)
+            continue
+        top := ""
+        if catCount.Has(nm) {
+            rows := ""
+            for c, n in catCount[nm]
+                rows .= Format("{:06}", n) "`t" c "`n"
+            for row in StrSplit(Sort(Trim(rows, "`n"), "R"), "`n") {
+                if (A_Index > 3)
+                    break
+                parts := StrSplit(row, "`t")
+                top .= (top = "" ? "" : ", ") parts[2] " (" Integer(parts[1]) ")"
+            }
+        }
+        out .= "- " nm (top != "" ? ": " top : "") "`n"
+        for s in _AIFileSample(byFile[nm])
+            out .= "    " s "`n"
+    }
+    return out
+}
+
+; Evenly spaced phrases: whole files are too big to send with every suggestion
+; (the largest is 400 kB) and spacing shows a mixed file's whole range.
+_AIFileSample(list, n := 6, width := 60) {
+    out := []
+    count := Min(n, list.Length)
+    loop count {
+        hs := list[Floor((A_Index - 1) * list.Length / count) + 1]
+        out.Push(hs.short " → " SubStr(RegExReplace(Unescape_CC(hs.long), "\s+", " "), 1, width))
+    }
+    return out
 }
 
 ; The model answers with a bare file name (from AICollectVocab's list) - map it
 ; back to the file's full path; "" when it named no known file.
 AIResolveFile(name) {
     global HS_ALL
-    name := Trim(name)
+    name := Trim(RegExReplace(name, "^- |:.*$"))   ; tolerate an echoed list line
     if (name = "")
         return ""
     for hs in HS_ALL {
@@ -357,7 +406,11 @@ _AISuggestPrompts(short, long, v, &sys, &user) {
          . "förkortnings-/termexpansion — kategorisera den som förkortning/term eller ämnesmässigt, "
          . "ALDRIG som brev, mall eller annan dokumenttyp. Endast längre texter (hälsningsfras, "
          . "flera meningar) kan vara brev/mallar.`n"
-         . "'file' MÅSTE vara ett av de befintliga filnamnen. Kommentaren ska vara mycket kort "
+         . "'file' MÅSTE vara ett av de befintliga filnamnen, utan kategorier och exempel. Välj "
+         . "filen efter vad den innehåller: den fil vars kategorier och exempelfraser liknar "
+         . "den nya frasen mest, oavsett filens namn. Enstaka "
+         . "felstavningar hör hemma i autocorrect-filen för frasens språk, inte i en fil med "
+         . "journalmallar eller brev. Kommentaren ska vara mycket kort "
          . "(några ord). 'lang' MÅSTE alltid anges: frasens språk som ISO-kod (t.ex. sv eller en); "
          . "för ett enstaka fackord, ange språket ordet tillhör. Språk är ALDRIG en tagg — "
          . "taggar som 'svenska' eller 'engelska' är förbjudna; en tvåspråkig fras anges "
@@ -365,7 +418,7 @@ _AISuggestPrompts(short, long, v, &sys, &user) {
          . "Svara enbart enligt schemat."
     user := "Befintliga kategorier: " ArrJoin(v.cats, ", ") "`n"
           . "Befintliga taggar: "     ArrJoin(v.tags, ", ") "`n"
-          . "Befintliga filer: "      ArrJoin(v.files, ", ") "`n`n"
+          . "Befintliga filer, med vanligaste kategorier (antal fraser) och exempel (trigger → fras):`n" v.fileInfo "`n"
           . "Trigger: " short "`n"
           . "Fras: "    long
 }
@@ -573,18 +626,21 @@ _AIDoSuggest(p) {
 ; ── Auto-fill metadata for a just-saved NEW phrase (quick-add AI checkbox) ────
 ; Runs deferred, after the file rebuild, so the phrase exists in HS_ALL.
 ; Fills ONLY fields the user left empty — never overwrites manual input.
-; onDone (optional) runs once the metadata is final, whether or not the AI was called.
-_AIAutoFillNew(filepath, trigger, onDone := "") {
+; pickFile: the file was only preselected, so the AI's file choice may move the phrase.
+; onDone (optional) runs once the metadata is final, whether or not the AI was called,
+; with the phrase's id (it changes on a move) and whether the AI settled the file.
+_AIAutoFillNew(filepath, trigger, onDone := "", pickFile := false) {
     global wv2Core
+    id := filepath "|" trigger
     if (!AIReady() || AIExcluded(filepath))
-        return _Finish()
-    hs := FindHsById(filepath "|" trigger)
+        return _Finish(false)
+    hs := FindHsById(id)
     if !IsObject(hs)
-        return _Finish()
+        return _Finish(false)
     ; Nothing left to fill (the live suggestion got there first) → skip the API call
-    if (Trim(hs.category) != "" && IsObject(hs.tags) && hs.tags.Length
+    if (!pickFile && Trim(hs.category) != "" && IsObject(hs.tags) && hs.tags.Length
         && Trim(hs.comment) != "" && Trim(hs.language) != "")
-        return _Finish()
+        return _Finish(false)
     ; Asynchronous: by now the phrase is already inserted and the previous
     ; window has focus; the model answers in the background and the metadata
     ; is written when it arrives, without freezing hotstrings meanwhile.
@@ -592,20 +648,49 @@ _AIAutoFillNew(filepath, trigger, onDone := "") {
 
     _Done(s, err) {
         if (err != "")
-            return _Finish()
+            return _Finish(false)
         ; The list may have been rebuilt while we waited: merge into the CURRENT
         ; object for this id, not the one captured before the request.
-        hs := FindHsById(filepath "|" trigger)
+        hs := FindHsById(id)
         if !IsObject(hs)
-            return _Finish()
+            return _Finish(false)
         _AIApplyAutoFill(hs, _AISanitizeLang(s))
-        _Finish()
+        decided := false
+        if pickFile {
+            target := AIResolveFile(s.Has("file") ? s["file"] : "")
+            decided := target != ""
+            if (target != "" && target != filepath) {
+                if _AIMoveNew(hs, target)
+                    id := target "|" trigger
+                else
+                    decided := false
+            }
+        }
+        _Finish(decided)
     }
 
-    _Finish() {
+    _Finish(decided) {
         if (onDone != "")
-            onDone()
+            onDone(id, decided)
     }
+}
+
+; Move a just-saved phrase to the file the AI chose. Refuses encrypted and
+; excluded files, and a file that already has this trigger.
+_AIMoveNew(hs, target) {
+    global wv2Core
+    if (IsEncPhrasePath(target) || AIExcluded(target) || IsObject(FindHsById(target "|" hs.short)))
+        return false
+    src := hs.filepath
+    SaveHotstring(target, hs.short, hs.options, Unescape_CC(hs.long), hs.category, hs.comment,
+        ArrJoin(hs.aliases, ","), , ArrJoin(hs.apps, ","), ArrJoin(hs.tags, ","), hs.language, ,
+        hs.disabled, , hs.customFields, hs.url, _HsAlts(hs), _HsAltNames(hs))
+    RemoveHotstringFromFile(src, hs.short)
+    _RebuildFileOnly(src)
+    _RebuildFileOnly(target)
+    if IsObject(wv2Core)
+        _SafeSend(wv2Core, "window.initData(" BuildPhrasesJson() ")")
+    return true
 }
 
 _AIApplyAutoFill(hs, s) {

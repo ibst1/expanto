@@ -1715,14 +1715,16 @@ window.receiveAiSuggestion = function(s) {
     // AI unreachable (offline, network error): fall back to a local file guess
     if (s.error) { _localPickNewFile(); return; }
     const cur = document.getElementById('fNewFile')?.value || '';
-    if (s.file && s.file !== cur && g_newFileBy !== 'user' && g_files.some(f => f.path === s.file)) {
+    if (s.file && g_newFileBy !== 'user' && g_files.some(f => f.path === s.file)) {
       g_newFileBy = 'ai';
-      setNewFile(s.file, true);
-      // the new file's defaults, without clobbering a category typed by hand
-      const cat = document.getElementById('fCat');
-      const keep = cat && cat.dataset.aiSrc === 'user' ? cat.value : null;
-      _applyFileDefaults(s.file);
-      if (keep !== null) cat.value = keep;
+      if (s.file !== cur) {
+        setNewFile(s.file, true);
+        // the new file's defaults, without clobbering a category typed by hand
+        const cat = document.getElementById('fCat');
+        const keep = cat && cat.dataset.aiSrc === 'user' ? cat.value : null;
+        _applyFileDefaults(s.file);
+        if (keep !== null) cat.value = keep;
+      }
     }
   } else if (s.error) { alert('AI: ' + s.error); return; }
   // live mode never overwrites what the user typed by hand (aiSrc === 'user');
@@ -4715,6 +4717,11 @@ function saveNewPhrase(insertAfterSave = false) {
   opts = setOpt(opts, 'C', document.getElementById('fOptC').checked);
   const moveSource = g_moveSourceId;
   g_moveSourceId = null;
+  const aiOn = !!(g_aiEnabled && !file.toLowerCase().endsWith('.enc')
+                  && document.getElementById('fAiAuto')?.checked);
+  // Saved before the live suggestion picked a file: the file is only the
+  // preselection, so the post-save AI fill may still move the phrase
+  const aiPickFile = aiOn && g_newFileBy !== 'user' && g_newFileBy !== 'ai';
   postToAhk({
     action:  'new',
     trigger, phrase, file, alts, altNames,
@@ -4733,15 +4740,16 @@ function saveNewPhrase(insertAfterSave = false) {
     insertText: (insertAfterSave && rawPhrase !== phrase && !alts.length) ? rawPhrase : '',
     // Post-save AI fill is only the safety net for saves that beat the live
     // suggestion — skip it when the panel already has category + language
-    aiAuto: !!(g_aiEnabled && !file.toLowerCase().endsWith('.enc')
-               && document.getElementById('fAiAuto')?.checked
-               && !(document.getElementById('fCat').value.trim()
-                    && document.getElementById('fLang').value.trim())),
+    aiAuto: aiOn && (aiPickFile || !(document.getElementById('fCat').value.trim()
+                                     && document.getElementById('fLang').value.trim())),
+    aiPickFile,
     // After Save & insert, show what the AI chose (file, category, tags)
-    aiNotice: !!(g_aiEnabled && !file.toLowerCase().endsWith('.enc')
-                 && document.getElementById('fAiAuto')?.checked),
+    aiNotice: aiOn,
+    fileBy: g_newFileBy === 'user' || g_newFileBy === 'ai' ? g_newFileBy : 'default',
   });
-  localStorage.setItem('expLastNewFile', file);
+  // Only an explicit choice becomes the next preselection; an AI or default
+  // file would otherwise stick and pull later phrases into it
+  if (g_newFileBy === 'user') localStorage.setItem('expLastNewFile', file);
   _aiLiveReset();
   closeDetail();
 }

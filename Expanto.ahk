@@ -130,6 +130,7 @@ global g_undoPopup := unset
 global g_undoMeta  := Map()   ; meta-row text controls when the popup shows the AI's choices
 global g_noticeId  := ""      ; new phrase whose AI choices the popup should show
 global g_noticeFinal := false ; its metadata is final (post-save AI fill done)
+global g_noticeFileBy := ""   ; who chose its file: user | ai | default (only preselected)
 
 ; ── Usage tracking ────────────────────────────────────────────────────────────
 global g_usageMap  := Map()   ; phraseId → ISO timestamp of last use
@@ -246,6 +247,8 @@ _AT(key) {
         "notice.cat",      ["Kategori",                     "Category"],
         "notice.tags",     ["Taggar",                       "Tags"],
         "notice.title",    ["✨ AI-val",                    "✨ AI choices"],
+        "notice.byUser",   ["ditt val",                     "your choice"],
+        "notice.byDefault", ["förvald, ej AI",              "preselected, not AI"],
         "url.failed",      ["Kunde inte öppna:",            "Could not open:"],
         "run.confirm",     ["Frasen vill köra det här kommandot:", "The phrase wants to run this command:"],
         "run.fail",        ["Kunde inte köra:",             "Could not run:"],
@@ -816,8 +819,9 @@ _HandleWebMessage(sender, raw) {
             }
         }
         aiAuto := msg.Has("aiAuto") && msg["aiAuto"]
-        global g_noticeId, g_noticeFinal
+        global g_noticeId, g_noticeFinal, g_noticeFileBy
         g_noticeId := "", g_noticeFinal := false
+        g_noticeFileBy := msg.Has("fileBy") ? msg["fileBy"] : "user"
         if (msg.Has("insertAfterSave") && msg["insertAfterSave"]) {
             ; The after-insert popup also lists the AI's file/category/tags
             if (msg.Has("aiNotice") && msg["aiNotice"])
@@ -854,10 +858,11 @@ _HandleWebMessage(sender, raw) {
         notice := ""
         if (g_noticeId != "") {
             noticeId := g_noticeId
-            notice := () => ShowNewPhraseNotice(noticeId)
+            notice := (finalId := "", decided := false) => ShowNewPhraseNotice(noticeId, finalId, decided)
         }
+        pickFile := msg.Has("aiPickFile") && msg["aiPickFile"]
         if (aiAuto)
-            SetTimer(() => _AIAutoFillNew(target, trigger, notice), -3500)
+            SetTimer(() => _AIAutoFillNew(target, trigger, notice, pickFile), -3500)
         else if (notice != "")
             SetTimer(notice, -3500)
 
@@ -6287,7 +6292,7 @@ CreateUndoPopup(withMeta := false) {
 
 ; Fill the meta rows from the phrase's current metadata
 _FillUndoMeta(hs) {
-    global g_undoMeta, g_noticeFinal
+    global g_undoMeta, g_noticeFinal, g_noticeFileBy
     if !g_undoMeta.Has("file")
         return
     lbl := ReadFileSettings(hs.filepath)["label"]
@@ -6296,6 +6301,10 @@ _FillUndoMeta(hs) {
     tags := IsObject(hs.tags) ? ArrJoin(hs.tags, ", ") : hs.tags
     dash := v => Trim(v) != "" ? v : (g_noticeFinal ? "—" : "…")
     g_undoMeta["title"].Value := _AT("notice.title") (g_noticeFinal ? "" : " …")
+    if (g_noticeFileBy = "user")
+        lbl .= " (" _AT("notice.byUser") ")"
+    else if (g_noticeFileBy != "ai")
+        lbl .= g_noticeFinal ? " (" _AT("notice.byDefault") ")" : " …"
     g_undoMeta["file"].Value  := lbl
     g_undoMeta["cat"].Value   := dash(hs.category)
     g_undoMeta["tags"].Value  := dash(tags)
@@ -6359,14 +6368,21 @@ _DoEditClick(*) {
 ; New-phrase metadata is final — show it in the after-insert popup
 ; ══════════════════════════════════════════════════════════════════════════════
 
-ShowNewPhraseNotice(id) {
-    global g_noticeId, g_noticeFinal, g_lastFired, g_undoPopup, g_undoMeta
+; finalId differs from id when the AI moved the phrase; decided = it settled the file
+ShowNewPhraseNotice(id, finalId := "", decided := false) {
+    global g_noticeId, g_noticeFinal, g_noticeFileBy, g_lastFired, g_undoPopup, g_undoMeta
     if (g_noticeId != id)
         return                  ; closed, or a newer phrase took over
+    if (finalId = "")
+        finalId := id
     g_noticeFinal := true
-    if !IsObject(g_lastFired) || !IsObject(g_lastFired.hs) || g_lastFired.hs.id != id
+    if decided
+        g_noticeFileBy := "ai"
+    fired := IsObject(g_lastFired) && IsObject(g_lastFired.hs) && g_lastFired.hs.id = id
+    g_noticeId := finalId
+    if !fired
         return                  ; undone, or something else was inserted since
-    hs := FindHsById(id)        ; the rebuilt object with the AI's metadata
+    hs := FindHsById(finalId)   ; the rebuilt object with the AI's metadata
     if !IsObject(hs)
         return
     g_lastFired.hs := hs
