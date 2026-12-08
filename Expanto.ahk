@@ -4984,12 +4984,7 @@ HintUpdate() {
 
 HintShow() {
     global g_hintGui, g_hintTimeout, g_hintPinned
-    if CaretGetPos(&cx, &cy)
-        g_hintGui.Show("x" cx " y" (cy + 22) " NoActivate AutoSize")
-    else {
-        MouseGetPos(&mx, &my)
-        g_hintGui.Show("x" mx " y" (my + 18) " NoActivate AutoSize")
-    }
+    ShowPopupNearCaret(g_hintGui, 22, 18)
     if (g_hintTimeout > 0 && !g_hintPinned)
         SetTimer(HintAutoClose, -g_hintTimeout * 1000)
 }
@@ -5451,6 +5446,71 @@ ClearStepState(done := false) {
     }
 }
 
+; Visar en popup (NoActivate) vid textmarkören - eller muspekaren om markören
+; inte går att läsa - och håller den helt inom den skärmens arbetsyta.
+; Tidigare: CaretGetPos/MouseGetPos returnerade koordinater relativa till det
+; aktiva fönstret (CoordMode "Client" är standard), men Gui.Show tolkar x/y som
+; skärmkoordinater. Popupen hamnade därför förskjuten med fönstrets position,
+; ofta över skarven mellan två skärmar, och kanten mot skärmen kontrollerades
+; aldrig.
+ShowPopupNearCaret(gui, caretGap := 24, mouseGap := "") {
+    if (mouseGap = "")
+        mouseGap := caretGap
+    prevCaret := A_CoordModeCaret, prevMouse := A_CoordModeMouse
+    CoordMode("Caret", "Screen"), CoordMode("Mouse", "Screen")
+    if CaretGetPos(&ax, &ay)
+        gap := caretGap
+    else {
+        MouseGetPos(&ax, &ay)
+        gap := mouseGap
+    }
+    CoordMode("Caret", prevCaret), CoordMode("Mouse", prevMouse)
+
+    ; Arbetsytan för skärmen som innehåller punkten (närmaste om den ligger
+    ; i ett glapp mellan skärmar). Allt i fysiska pixlar - tråden är
+    ; per-monitor-DPI-medveten.
+    _PopupWorkArea(ax, ay, &L, &T, &R, &B)
+
+    ; Mät popupen innan den placeras. Är den redan synlig (förslagslistan
+    ; uppdateras medan man skriver) mäts den på plats, så att den inte blinkar.
+    if DllCall("IsWindowVisible", "ptr", gui.Hwnd)
+        gui.Show("NoActivate AutoSize")
+    else
+        gui.Show("Hide AutoSize")
+    WinGetPos(, , &w, &h, gui.Hwnd)
+    _PopupClamp(ax, ay, gap, w, h, L, T, R, B, &x, &y)
+    gui.Show("x" x " y" y " NoActivate AutoSize")
+
+    ; Byte till en skärm med annan skalning kan ändra storleken när fönstret
+    ; visas (WM_DPICHANGED) - mät igen och flytta in om något sticker ut.
+    WinGetPos(, , &w2, &h2, gui.Hwnd)
+    if (w2 != w || h2 != h) {
+        _PopupClamp(ax, ay, gap, w2, h2, L, T, R, B, &x, &y)
+        WinMove(x, y, , , gui.Hwnd)
+    }
+}
+
+_PopupClamp(ax, ay, gap, w, h, L, T, R, B, &x, &y) {
+    x := ax
+    y := ay + gap
+    if (y + h > B)                ; får inte plats under → lägg ovanför
+        y := ay - h - 4
+    x := Max(L, Min(x, R - w))
+    y := Max(T, Min(y, B - h))
+}
+
+_PopupWorkArea(px, py, &L, &T, &R, &B) {
+    pt := (px & 0xFFFFFFFF) | (py << 32)
+    hMon := DllCall("MonitorFromPoint", "int64", pt, "uint", 2, "ptr")  ; DEFAULTTONEAREST
+    mi := Buffer(40, 0)
+    NumPut("uint", 40, mi, 0)
+    if hMon && DllCall("GetMonitorInfoW", "ptr", hMon, "ptr", mi) {
+        L := NumGet(mi, 20, "int"), T := NumGet(mi, 24, "int")
+        R := NumGet(mi, 28, "int"), B := NumGet(mi, 32, "int")
+    } else
+        MonitorGetWorkArea(MonitorGetPrimary(), &L, &T, &R, &B)
+}
+
 HideStepPopup() {
     global g_stepPopup
     if IsSet(g_stepPopup) && IsObject(g_stepPopup)
@@ -5550,12 +5610,7 @@ ShowStepPopup() {
     g_stepPopup["BtnStepPrev"].Enabled := (nextIdx > 1)
     global g_stepKeepSpacing
     try g_stepPopup["ChkKeepSpacing"].Value := g_stepKeepSpacing ? 1 : 0
-    if CaretGetPos(&cx, &cy)
-        g_stepPopup.Show("x" cx " y" (cy + 24) " NoActivate AutoSize")
-    else {
-        MouseGetPos(&mx, &my)
-        g_stepPopup.Show("x" mx " y" (my + 24) " NoActivate AutoSize")
-    }
+    ShowPopupNearCaret(g_stepPopup, 24)
 }
 
 ; ══════════════════════════════════════════════════════════════════════════════
