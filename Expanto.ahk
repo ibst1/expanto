@@ -218,6 +218,8 @@ _AT(key) {
     global g_uiLang
     static tbl := Map(
         "undo.none",       ["Inget att ångra",              "Nothing to undo"],
+        "insert.notarget", ["Hittar inte fönstret att infoga i", "Cannot find the window to insert into"],
+        "insert.lost",     ["Kunde inte återgå till fönstret – texten ligger i urklipp (Ctrl+V)", "Could not return to the window – the text is on the clipboard (Ctrl+V)"],
         "watcher.updated", ["Frasfil uppdaterad externt ↺", "Phrase file updated externally ↺"],
         "prompt.title",    ["Fyll i fält",                  "Fill in fields"],
         "prompt.cancel",   ["Avbryt",                       "Cancel"],
@@ -3650,7 +3652,7 @@ _TypeGuardReplay(held, ours := "") {
         ; SendLevel 0, which it ignores by design. Feed them in by hand so the
         ; next trigger's case (typed straight after an expansion) is still known.
         g_typedBuf := SubStr(g_typedBuf held, -40)
-        SendInput("{Text}" held)
+        _SendLit(held)
     }
 }
 
@@ -3804,7 +3806,7 @@ HsFire(hs, *) {
         ; App restriction is enforced by #HotIf at registration (_HsRegister). This is a
         ; backstop only — AHK has already erased the trigger here, so put it back.
         if (hs.apps.Length > 0 && !_HsAppsAllowed(hs.apps)) {
-            SendInput("{Text}" typed)
+            _SendLit(typed)
             ours := typed
             return
         }
@@ -3814,7 +3816,7 @@ HsFire(hs, *) {
         raw := PickPhraseText(hs)
         if (raw = "" && _HsAlts(hs).Length) {
             ; Picker cancelled — AHK already erased the typed trigger, so restore it
-            SendInput("{Text}" typed)
+            _SendLit(typed)
             ours := typed
             return
         }
@@ -3860,7 +3862,7 @@ HsFire(hs, *) {
                 ; it. Skip when the caret was repositioned ({cursor}) so it can't land mid-text.
                 sentEc := (ec != "" && !InStr(hs.options, "O", true) && g_lastCaretBack = 0) ? ec : ""
                 if (sentEc != "")
-                    SendInput("{Text}" sentEc)
+                    _SendLit(sentEc)
                 ours := g_lastSent sentEc
             }
             g_lastFired := { hs: hs, sent: g_lastSent, endChar: sentEc, caretBack: g_lastCaretBack, undoable: (g_lastSent != "") }
@@ -3880,10 +3882,10 @@ HsFire(hs, *) {
             if omni                  ; clear URL-bar autocomplete residue before insert
                 _OmniboxPrepare(typed)
             tStage := A_TickCount
-            SendInput("{Text}" out)
+            _SendLit(out)
             _DbgMark("send", tStage)
             if (sentEc != "")
-                SendInput("{Text}" sentEc)
+                _SendLit(sentEc)
             ours := out sentEc
             g_lastFired := { hs: hs, sent: out, endChar: sentEc, caretBack: 0, undoable: true }
             RecordUsage(hs.id)
@@ -3909,7 +3911,7 @@ UndoLastExpansion(*) {
     n := StrLen(g_lastFired.sent) + (g_lastFired.endChar != "" ? 1 : 0)
     if (n > 0)
         Send("{Backspace " n "}")
-    SendInput("{Text}" g_lastFired.hs.short g_lastFired.endChar)
+    _SendLit(g_lastFired.hs.short g_lastFired.endChar)
     g_lastFired := ""
 }
 
@@ -3990,6 +3992,10 @@ ShouldPasteInsert(text) {
 
 PasteText(text) {
     global g_dbgPhase, g_clipSeq, g_clipSaved, g_clipText
+    if _TargetIsMirror() {
+        _SendTextDirect(text)          ; Ctrl+V would paste the OTHER PC's clipboard
+        return
+    }
     t0    := A_TickCount
     ; Reuse the cached backup only when the sequence number is untouched AND the text
     ; form still matches. The sequence number alone leaves a race: if another app wrote
@@ -4157,7 +4163,7 @@ SendExpanded(text) {
     } else if ShouldPasteInsert(text)
         PasteText(text)
     else
-        SendInput("{Text}" text)
+        _SendLit(text)
     if (caretBack)
         SendInput("{Left " caretBack "}")
     _ReleaseStuckMods()   ; synthetic sends can leave a modifier logically stuck
@@ -4664,6 +4670,11 @@ ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
         return { ok: true, text: phrase }
     }
 
+    ; The dialog takes the keyboard. When it closes Windows activates whatever is
+    ; next in z-order - Expanto's own (pinned) window, or nothing at all - rather
+    ; than the window the phrase is for. Remember the target and put it back
+    ; before anything is sent; if that fails, leave the text on the clipboard.
+    target := _CaptureInsertTarget()
     r := PromptDynamicFields(fields, IsObject(coupleRc) ? coupleRc.couplings : "", rxDefs)
     if (!r.ok)
         return { ok: false, text: "" }
@@ -4680,6 +4691,10 @@ ExpandDynamic(phrase, filepath := "", trigger := "", forceMode := "") {
         for name, val in r.vals
             combined[name] := val
         try StoreCoupledValues(coupleStore, combined)
+    }
+    if !_RestoreInsertTarget(target) {
+        _InsertTargetLost(StrReplace(phrase, "{cursor}", ""))
+        return { ok: false, text: "" }
     }
     return { ok: true, text: phrase }
 }
@@ -4798,6 +4813,57 @@ PromptDynamicFields(fields, couplings := "", rxDefs := "") {
     return { ok: state.ok, vals: vals }
 }
 
+; ── Insert target: survive dialogs that steal the focus ───────────────────────
+; Which window (and control) an insert is for. When Expanto's own window is the
+; active one the target is the window the user came from.
+_CaptureInsertTarget() {
+    global wv2Win, g_prevWinId
+    t := { hwnd: 0, focus: 0 }
+    try t.hwnd := WinExist("A")
+    if (t.hwnd && IsSet(wv2Win) && IsObject(wv2Win) && t.hwnd = wv2Win.hwnd) {
+        t.hwnd := g_prevWinId
+        return t
+    }
+    try t.focus := ControlGetFocus("ahk_id " t.hwnd)
+    return t
+}
+
+; Make the target the active window again and give the focus back to the
+; control that had it. True when the target is active afterwards. Tries twice:
+; Windows' foreground lock sometimes ignores the first activation request.
+_RestoreInsertTarget(t) {
+    if (!IsObject(t) || !t.hwnd)
+        return true                       ; nothing known - leave things as they are
+    if !WinExist("ahk_id " t.hwnd)
+        return false
+    loop 2 {
+        if !WinActive("ahk_id " t.hwnd) {
+            try WinActivate("ahk_id " t.hwnd)
+            WinWaitActive("ahk_id " t.hwnd, , 0.6)
+        }
+        if WinActive("ahk_id " t.hwnd)
+            break
+    }
+    if !WinActive("ahk_id " t.hwnd)
+        return false
+    if t.focus {
+        cur := 0
+        try cur := ControlGetFocus("ahk_id " t.hwnd)
+        if (cur != t.focus)
+            try ControlFocus(t.focus)
+    }
+    Sleep 60                              ; let the app settle before keys arrive
+    return true
+}
+
+; The target could not be reactivated: never type into a random window. Leave
+; the finished text on the clipboard so nothing the user filled in is lost.
+_InsertTargetLost(text) {
+    try A_Clipboard := text
+    ToolTip(_AT("insert.lost"))
+    SetTimer(() => ToolTip(), -4000)
+}
+
 ; ── Alternative phrase texts: pick one at insert time ─────────────────────────
 ; Returns the phrase text to insert (unescaped). When the phrase has alternative
 ; texts a ListBox popup lets the user choose; "" means the picker was cancelled.
@@ -4809,7 +4875,11 @@ PickPhraseText(hs) {
     variants := [main]
     for a in alts
         variants.Push(a)
-    return PromptPhraseVariant(variants, _HsAltNames(hs), hs.short)
+    target := _CaptureInsertTarget()
+    picked := PromptPhraseVariant(variants, _HsAltNames(hs), hs.short)
+    if (picked != "")
+        _RestoreInsertTarget(target)
+    return picked
 }
 
 ; ListBox popup over the variant texts. Items are numbered, so typing a digit
@@ -5509,17 +5579,78 @@ _WaitModifiersReleased(timeoutMs := 700) {
     return false
 }
 
+; ── Glissando mirror windows ───────────────────────────────────────────────────
+; A Glissando mirror shows a window that lives on the other PC and forwards only
+; the KEYS pressed in it (virtual key + scan code), not text and not the
+; clipboard. So in a mirror: Ctrl+V pastes whatever the OTHER PC's clipboard
+; held (usually nothing new - "the phrase was not inserted"), and {Text} sends,
+; which arrive as VK_PACKET pseudo-keys, come out as nothing or garbage. Type
+; real keys instead ({Raw}: each character as the key that produces it in the
+; layout, which Glissando requires to be the same on both PCs), paced a little
+; so the Bluetooth link and the app on the far side keep up.
+_TargetIsMirror(hwnd := 0) {
+    try {
+        if !hwnd
+            hwnd := WinExist("A")
+        if !hwnd
+            return false
+        if (WinGetProcessName("ahk_id " hwnd) = "Glissando.exe")
+            return true
+        return InStr(WinGetTitle("ahk_id " hwnd), "Glissando mirror") > 0
+    }
+    return false
+}
+
+; An Alt hotkey (Alt+V) pressed in a mirror: the mirror already forwarded the
+; Alt key-down to the other PC, and when the field dialog takes the focus the
+; mirror releases it there. A lone Alt down/up opens the program's menu bar, so
+; everything typed afterwards went to the menu. A neutral key while Alt is still
+; held there (the same mask key AHK itself uses) keeps the menu shut.
+_MaskAltForMirror() {
+    if (GetKeyState("Alt") && _TargetIsMirror())
+        try SendEvent("{Blind}{vkE8}")
+}
+
+; Literal text to the active window: {Text} normally, real keys in a mirror.
+_SendLit(text) {
+    if (text = "")
+        return
+    if _TargetIsMirror()
+        _SendKeysTyped(text)
+    else
+        SendInput("{Text}" text)
+}
+
+_SendKeysTyped(text) {
+    prevDelay := A_KeyDelay, prevDur := A_KeyDuration
+    SetKeyDelay(8, 2)
+    try {
+        text := StrReplace(text, "`r`n", "`n")
+        for i, line in StrSplit(text, "`n") {
+            if (i > 1)
+                SendEvent("{Enter}")
+            if (line != "")
+                SendEvent("{Raw}" line)
+        }
+    } finally
+        SetKeyDelay(prevDelay, prevDur)
+}
+
 _SendTextDirect(text) {
+    if _TargetIsMirror() {
+        _SendKeysTyped(text)
+        return
+    }
     if InStr(text, "`n") {
         parts := StrSplit(text, "`n")
         for i, part in parts {
             if (i > 1)
                 SendInput("{Enter}")
             if (part != "")
-                SendInput("{Text}" part)
+                _SendLit(part)
         }
     } else if (text != "") {
-        SendInput("{Text}" text)
+        _SendLit(text)
     }
 }
 
@@ -5573,6 +5704,7 @@ StartStepThrough(hs, rawPhrase) {
 
 StepNextHotkey(*) {
     global g_stepIdx
+    _MaskAltForMirror()
     if (g_stepIdx > 0)
         SetTimer(StepNext, -1)               ; mid step-through → next paragraph
     else
@@ -5986,6 +6118,7 @@ DoDirectInsertStep(id) {
 
 _GlobalInsertCore(forceStep) {
     global g_selectedId, wv2Win, g_prevWinId, g_stepLabels, g_lastFired, g_lastSent, g_lastCaretBack
+    _MaskAltForMirror()
     if (g_selectedId = "")
         return
     hs := FindHsById(g_selectedId)
@@ -5995,10 +6128,9 @@ _GlobalInsertCore(forceStep) {
     if (WinActive("ahk_id " wv2Win.hwnd)) {
         if (g_prevWinId = 0)
             return
-        try {
-            WinActivate("ahk_id " g_prevWinId)
-            WinWaitActive("ahk_id " g_prevWinId, , 1)
-        } catch {
+        if !_RestoreInsertTarget({ hwnd: g_prevWinId, focus: 0 }) {
+            ToolTip(_AT("insert.notarget"))
+            SetTimer(() => ToolTip(), -2500)
             return
         }
     }
