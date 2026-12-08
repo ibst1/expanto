@@ -3990,6 +3990,12 @@ ShouldPasteInsert(text) {
 
 PasteText(text) {
     global g_dbgPhase, g_clipSeq, g_clipSaved, g_clipText
+    ; Keys going to the other PC: Glissando forwards our Ctrl+V, but the paste then
+    ; reads THAT PC's clipboard (it only follows when the cursor crosses). Type it.
+    if GlissKeysElsewhere() {
+        _SendTextDirect(text)
+        return
+    }
     t0    := A_TickCount
     ; Reuse the cached backup only when the sequence number is untouched AND the text
     ; form still matches. The sequence number alone leaves a race: if another app wrote
@@ -5234,7 +5240,7 @@ StepActive() {
     return g_stepIdx > 0
 }
 
-_StepCtx(*) => StepActive()
+_StepCtx(*) => StepActive() && _HkLiveNow()
 
 ; The popup's ◄ Föregående / Nästa ► buttons get keyboard twins: the step key
 ; moves forward, Shift+step key steps back (Ctrl+step key when the step key
@@ -5271,20 +5277,20 @@ ApplyStepPrevHotkey() {
         cond := _StepCtx, hk := newKey
     HotIf(cond)
     try {
-        Hotkey(hk, (*) => _StepPopupPrev(), "On")
+        Hotkey(hk, (*) => _StepPopupPrev(), "On S")
         g_stepPrevKey := newKey
     }
     HotIf()
 }
 
-_StepPrevCapsCond(mods, *) => StepActive() && _HkCondCapsMods(mods)
+_StepPrevCapsCond(mods, *) => StepActive() && _HkCondCapsMods(mods) && _HkLiveNow()
 
 ; Always armed so an idle press starts step-insertion (not only advances mid-run).
 ; Through ApplyHotkeyPair, so a CapsLock key (">^!v") works like the other hotkeys:
 ; registered literally, it never saw the Alt that Sostenuto swallows.
 InitStepKey() {
     global g_stepKey, g_stepKeyReg
-    ApplyHotkeyPair(&g_stepKeyReg, g_stepKey, StepNextHotkey)
+    ApplyHotkeyPair(&g_stepKeyReg, g_stepKey, StepNextHotkey, true)
     ApplyStepPrevHotkey()
 }
 
@@ -5992,7 +5998,9 @@ _GlobalInsertCore(forceStep) {
     if !IsObject(hs)
         return
     ; If Expanto itself is the active window, switch to the previous target window
-    if (WinActive("ahk_id " wv2Win.hwnd)) {
+    ; Not when the keys go to the other PC: the target is there, and activating a
+    ; window here would only pull focus on this PC.
+    if (!GlissKeysElsewhere() && WinActive("ahk_id " wv2Win.hwnd)) {
         if (g_prevWinId = 0)
             return
         try {
@@ -6034,7 +6042,7 @@ DoGlobalInsertStep(*) {
     global wv2Win, g_prevWinId
     if StepActive() {
         ; Already in step mode — switch to target window if needed, then advance
-        if (WinActive("ahk_id " wv2Win.hwnd)) {
+        if (!GlissKeysElsewhere() && WinActive("ahk_id " wv2Win.hwnd)) {
             if (g_prevWinId = 0)
                 return
             try {
@@ -6055,6 +6063,17 @@ DoGlobalInsertStep(*) {
 _HkCondNoCaps(*) {
     return !_CapsHeld()
 }
+
+; The insert hotkeys (Alt+V and friends) also fire while Glissando sends this PC's
+; keys to the other PC. The phrase is chosen in THIS PC's Expanto window, so the
+; other PC's Expanto has nothing (or something else) selected and Alt+V typed into
+; Melior there did nothing at all (2026-12-08). These hotkeys are suspend-exempt
+; ("S") and this criterion stands in for Suspend: live when not suspended, or when
+; suspended only because the keys are going to the other PC. The text then goes in
+; as typed keys, which Glissando forwards; see PasteText.
+_HkLiveNow() => !A_IsSuspended || GlissKeysElsewhere()
+_HkCondNoCapsLive(*) => _HkCondNoCaps() && _HkLiveNow()
+_HkCondCapsModsLive(mods, *) => _HkCondCapsMods(mods) && _HkLiveNow()
 
 ; Is CapsLock held? A remapper can hide it: Sostenuto swallows the CapsLock
 ; down and holds right Ctrl instead. If its hook runs ahead of ours, our hook
@@ -6129,7 +6148,7 @@ _SostenutoAltSwallowed() {
     return DllCall("GetProp", "Ptr", hwnd, "Str", "Sostenuto.AltSwallowed", "Ptr") != 0
 }
 
-ApplyHotkeyPair(&stored, newKey, fn) {
+ApplyHotkeyPair(&stored, newKey, fn, remoteOk := false) {
     newKey := Trim(newKey)
     ; Normalize "CapsLock_Space" style (manual entry) → "CapsLock & Space" (AHK combination syntax).
     ; Leading modifiers are kept: "!CapsLock_x" → "!CapsLock & x" (CapsLock + Alt + x).
@@ -6143,6 +6162,8 @@ ApplyHotkeyPair(&stored, newKey, fn) {
             g_hkCapsConds.Delete(stored)
         } else {
             HotIf(_HkCondNoCaps)
+            try Hotkey(stored, "Off")
+            HotIf(_HkCondNoCapsLive)
             try Hotkey(stored, "Off")
             HotIf()
         }
@@ -6159,16 +6180,16 @@ ApplyHotkeyPair(&stored, newKey, fn) {
             ; Wildcard (*): with CapsLock remapped to a modifier (Sostenuto: RCtrl),
             ; CapsLock+x arrives as Ctrl+x, which a bare "x" hotkey never matches; the
             ; criterion does the modifier matching instead.
-            cond := _HkCondCapsMods.Bind(spec[1])
+            cond := (remoteOk ? _HkCondCapsModsLive : _HkCondCapsMods).Bind(spec[1])
             HotIf(cond)
-            try Hotkey("*" spec[2], fn, "On")
+            try Hotkey("*" spec[2], fn, remoteOk ? "On S" : "On")
             HotIf()
             g_hkCapsConds[newKey] := cond
         } else {
             ; Use HotIf instead of ~ prefix: when CapsLock is held the condition fails and
             ; AHK never intercepts the key at all — the unmodified event reaches kbd nav.
-            HotIf(_HkCondNoCaps)
-            try Hotkey(newKey, fn, "On")
+            HotIf(remoteOk ? _HkCondNoCapsLive : _HkCondNoCaps)
+            try Hotkey(newKey, fn, remoteOk ? "On S" : "On")
             HotIf()
         }
     }
@@ -6245,8 +6266,8 @@ InitGlobalHotkeys() {
     ApplyHotkeyPair(&g_hkUndo,       _HkEffective("Undo"),       UndoLastExpansion)
     ApplyHotkeyPair(&g_hkMarkWord,   _HkEffective("MarkWord"),   ExpandMarkedWord)
     ApplyHotkeyPair(&g_hkLastFired,  _HkEffective("LastFired"),  ShowLastFiredInGui)
-    ApplyHotkeyPair(&g_hkInsert,     _HkEffective("Insert"),     DoGlobalInsert)
-    ApplyHotkeyPair(&g_hkInsertStep, _HkEffective("InsertStep"), DoGlobalInsertStep)
+    ApplyHotkeyPair(&g_hkInsert,     _HkEffective("Insert"),     DoGlobalInsert, true)
+    ApplyHotkeyPair(&g_hkInsertStep, _HkEffective("InsertStep"), DoGlobalInsertStep, true)
 }
 
 InitGuiHotkeys() {
