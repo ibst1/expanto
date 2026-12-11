@@ -238,6 +238,8 @@ const LANG = {
     'newfile.aiAuto': '✨ Fyll i metadata med AI',
     'newfile.aiAuto.tip': 'Tomma fält (kategori, taggar, kommentar, språk) fylls i automatiskt av AI:n efter att frasen sparats.',
     'newfile.aiAuto.enc': 'Krypterade filer skickas aldrig till AI:t.',
+    'newfile.aiPick': '✨ AI väljer fil',
+    'newfile.pickFirst': 'Välj en fil för frasen.',
     'toolbar.previewLines': 'Textrader per fras i listan',
     'field.trigger.html': '<span data-ak-text>Trigger</span> / Alias <span style="font-weight:400;text-transform:none">(komma-sep.; första = trigger, övriga = alias)</span>',
     'field.apps.html': '<span data-ak-text>Appar</span> <span style="font-weight:400;text-transform:none">(komma-sep; process utan .exe eller title:del­av­titel; tomt = alla)</span>',
@@ -699,6 +701,8 @@ const LANG = {
     'newfile.aiAuto': '✨ Fill in metadata with AI',
     'newfile.aiAuto.tip': 'Empty fields (category, tags, comment, language) are filled in by the AI after the phrase is saved.',
     'newfile.aiAuto.enc': 'Encrypted files are never sent to the AI.',
+    'newfile.aiPick': '✨ AI picks the file',
+    'newfile.pickFirst': 'Choose a file for the phrase.',
     'toolbar.previewLines': 'Phrase preview lines in the list',
     'field.trigger.html': '<span data-ak-text>Trigger</span> / Alias <span style="font-weight:400;text-transform:none">(comma-sep.; first = trigger, rest = aliases)</span>',
     'field.apps.html': '<span data-ak-text>Apps</span> <span style="font-weight:400;text-transform:none">(comma-sep; process without .exe or title:parttitle; empty = all)</span>',
@@ -1416,10 +1420,12 @@ function setNewFile(path, silent) {
   if (path) g_newFileSelected = path;
   if (path && !silent) localStorage.setItem('expLastNewFile', path);
   const disp = document.getElementById('fNewFileBtn');
-  if (disp)
+  if (disp) {
     disp.value = path
       ? (_fileLabel(path) + (_isFileHidden({ path }) ? ' · ' + T('newfile.hiddenTag') : ''))
       : '';
+    disp.placeholder = g_newPhraseMode && _newPhraseAiOn() ? T('newfile.aiPick') : '';
+  }
   _updateAiAutoRow(path);
   if (!silent && g_newPhraseMode) {
     _applyFileDefaults(path);
@@ -2382,6 +2388,16 @@ function bindUI() {
     document.getElementById(id)?.addEventListener('input', e => { e.target.dataset.aiSrc = 'user'; }));
   document.getElementById('fAiAuto')?.addEventListener('change', e => {
     if (e.target.checked) _aiLiveArm(); else _aiLiveReset();
+    // AI turned off while the new phrase has no file yet: preselect one as
+    // before (last chosen, else the default); otherwise just refresh the hint.
+    if (!g_newPhraseMode) return;
+    const cur = document.getElementById('fNewFile')?.value || '';
+    if (!e.target.checked && !cur) {
+      const last = localStorage.getItem('expLastNewFile');
+      const path = (last && g_files.some(f => f.path === last)) ? last : _defaultNewFilePath();
+      setNewFile(path, true);
+      _applyFileDefaults(path);
+    } else setNewFile(cur, true);
   });
   document.getElementById('btnAiDrop').addEventListener('click', e => {
     e.stopPropagation();
@@ -4641,24 +4657,36 @@ function openNewPhrase() {
   document.getElementById('fOptC').checked    = false;
 
   // Pre-select file: filtering on a single file means "I'm working in this
-  // one", so it beats the last explicitly chosen file; then the default
-  // (first visible). Both candidates must still exist.
+  // one", so it beats everything else. With AI on, the picker otherwise
+  // starts empty and the AI chooses the file; without AI, fall back to the
+  // last explicitly chosen file, then the default (first visible). All
+  // candidates must still exist.
   const exists = p => !!p && g_files.some(f => f.path === p);
   const only   = g_selFiles.size === 1 ? [...g_selFiles][0] : null;
   const last   = localStorage.getItem('expLastNewFile');
-  const preselect = (exists(only) && only) || (exists(last) && last) || null;
+  const preselect = exists(only) ? only
+    : _newPhraseAiOn() ? ''
+    : (exists(last) && last) || _defaultNewFilePath();
   g_newFileBy = 'default';
-  setNewFile(preselect || _defaultNewFilePath(), true);   // sets #fNewFile value + button label
+  setNewFile(preselect, true);   // sets #fNewFile value + button label
   const chosen = document.getElementById('fNewFile').value;
 
-  // Apply file-specific defaults
-  _applyFileDefaults(chosen);
+  // Apply file-specific defaults (no file: clear the previous file's fields)
+  if (chosen) _applyFileDefaults(chosen);
+  else renderCustomFieldInputs('', {});
 
   document.getElementById('triggerDupWarn')?.classList.add('hidden'); document.getElementById('triggerDictWarn')?.classList.add('hidden');
   document.getElementById('detailPanel').classList.remove('hidden');
   document.getElementById('fTrigger').focus();
   updateNewPhraseSuggestions(chosen);
   _applyAutosaveUI();
+}
+
+// AI fills in the new phrase (and picks its file) when it is enabled and the
+// quick-add checkbox is ticked.
+function _newPhraseAiOn() {
+  const cb = document.getElementById('fAiAuto');
+  return !!(g_aiEnabled && cb && cb.checked && !cb.disabled);
 }
 
 function _applyFileDefaults(path) {
@@ -4708,8 +4736,16 @@ function saveNewPhrase(insertAfterSave = false) {
   // whenever the trigger is typed with a capital. C (exact case) keeps it as written.
   const phrase     = keepCase ? trimmed : _lowerSentenceInitial(trimmed);
   const { alts, altNames } = _collectAltData(shouldTrim);
-  const file       = document.getElementById('fNewFile').value;
+  let file         = document.getElementById('fNewFile').value;
   if (!trigger || !phrase) { alert(T('alert.triggerPhraseRequired')); return; }
+  if (!file) {
+    // Empty picker: the AI picks the file after saving (aiPickFile below), so
+    // write to the default file for now; without AI the user must choose one.
+    if (!_newPhraseAiOn()) { alert(T('newfile.pickFirst')); document.getElementById('fNewFileBtn')?.focus(); return; }
+    file = _defaultNewFilePath();
+    if (!file) { alert(T('newfile.empty')); return; }
+    g_newFileBy = 'default';
+  }
   let opts = '';
   opts = setOpt(opts, '*', document.getElementById('fOptStar').checked);
   opts = setOpt(opts, '?', document.getElementById('fOptQ').checked);
