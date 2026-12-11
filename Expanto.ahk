@@ -790,7 +790,8 @@ _HandleWebMessage(sender, raw) {
         _SafeSend(sender,"window.initData(" BuildPhrasesJson() ")")
 
     } else if (action = "new") {
-        target := msg.Has("file") ? msg["file"] : FirstWritableFile()
+        ; An empty file means "no choice yet" (the AI picks it after saving)
+        target := (msg.Has("file") && msg["file"] != "") ? msg["file"] : FirstWritableFile()
         if (target = "") {
             _SafeSend(sender,"alert('Ingen skrivbar frasfil hittades.')")
             return

@@ -4742,8 +4742,7 @@ function saveNewPhrase(insertAfterSave = false) {
     // Empty picker: the AI picks the file after saving (aiPickFile below), so
     // write to the default file for now; without AI the user must choose one.
     if (!_newPhraseAiOn()) { alert(T('newfile.pickFirst')); document.getElementById('fNewFileBtn')?.focus(); return; }
-    file = _defaultNewFilePath();
-    if (!file) { alert(T('newfile.empty')); return; }
+    file = _defaultNewFilePath();   // '' → Expanto falls back to its first writable file
     g_newFileBy = 'default';
   }
   let opts = '';
