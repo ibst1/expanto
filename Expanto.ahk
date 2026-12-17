@@ -6510,7 +6510,8 @@ _FillUndoMeta(hs) {
     if (g_noticeFileBy = "user")
         lbl .= " (" _AT("notice.byUser") ")"
     else if (g_noticeFileBy != "ai")
-        lbl .= g_noticeFinal ? " (" _AT("notice.byDefault") ")" : " …"
+        ; Only preselected: show "…" like category/tags until the AI has decided
+        lbl := g_noticeFinal ? lbl " (" _AT("notice.byDefault") ")" : "…"
     g_undoMeta["file"].Value  := lbl
     g_undoMeta["cat"].Value   := dash(hs.category)
     g_undoMeta["tags"].Value  := dash(tags)
